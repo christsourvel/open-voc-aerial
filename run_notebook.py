@@ -3,7 +3,7 @@
 Executes the notebook's own code cells in order, like a kernel would, but
 - skips the LEGACY IoA evaluations, the old Kaggle comparison and OmDet-Turbo,
 - loads only the models the chosen runs need,
-- sets PRED_DIR, MAX_IMAGES and RUNS_TO_DO in the prediction cell.
+- sets PRED_DIR, MAX_IMAGES and RUNS_TO_DO in the prediction cell, and PRECISION.
 Prediction files resume where they stopped, so an interrupted run can simply be restarted.
 
     caffeinate -i .venv/bin/python run_notebook.py --runs yoloworld,yoloe26
@@ -37,7 +37,11 @@ def main():
     ap.add_argument("--runs", help="comma-separated run names (default: all except sam3)")
     ap.add_argument("--pred-dir", default="preds")
     ap.add_argument("--max-images", type=int, default=None, help="first N images only (quick tests)")
+    ap.add_argument("--stride", type=int, default=None, help="every k-th image (subset across all sources)")
+    ap.add_argument("--vocabs", help="comma-separated prompting modes to run (oracle,source,global); default all")
     ap.add_argument("--no-score", action="store_true", help="collect predictions only")
+    ap.add_argument("--precision", choices=["fp32", "fp16"], default="fp32",
+                    help="transformer models only; fp16 is ~1.5x faster on Apple M5")
     ap.add_argument("--notebook", default="ovd_aerial.ipynb")
     ap.add_argument("--list", action="store_true", help="list run names and exit")
     args = ap.parse_args()
@@ -73,10 +77,17 @@ def main():
             print(f"[cell {i}] skipped: {why}", flush=True)
             continue
         s = "\n".join(l for l in s.splitlines() if not l.lstrip().startswith(("%", "!")))
+        if 'PRECISION = "fp32"' in s:
+            s = s.replace('PRECISION = "fp32"', f"PRECISION = {args.precision!r}")
         if 'PRED_DIR = "preds"' in s:
             s = s.replace('PRED_DIR = "preds"', f"PRED_DIR = {args.pred_dir!r}")
             s = s.replace("MAX_IMAGES = None", f"MAX_IMAGES = {args.max_images!r}")
+            s = s.replace("IMAGE_STRIDE = None", f"IMAGE_STRIDE = {args.stride!r}")
             s = s.replace("RUNS_TO_DO = list(RUNS)", f"RUNS_TO_DO = [r for r in {runs!r} if r in RUNS]")
+            if args.vocabs:
+                old = "    fn, chunk, vocabs = RUNS[name]\n"
+                assert old in s, "prediction loop changed; update run_notebook.py"
+                s = s.replace(old, old + f"    vocabs = [v for v in vocabs if v in {args.vocabs.split(',')!r}]\n")
         first = next((l for l in s.splitlines() if l.strip()), "")
         print(f"[cell {i}] {first[:80]}", flush=True)
         t = time.time()

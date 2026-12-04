@@ -98,3 +98,16 @@ def test_evaluate_ci_and_paired_difference():
                         superclass=False, n_boot=200)
     d = oe.paired_difference(a, worse)
     assert d["diff"] > 0 and d["ci95"][0] > 0 and d["p"] < 0.05
+
+
+def test_bootstrap_not_biased_by_rare_classes():
+    """A class in a single image with AP 0 is missing from ~37% of resamples. Dropping it there would push
+    the bootstrap distribution above the point estimate; holding the class set fixed must not."""
+    gt, dets = synthetic(n_img=60, seed=5)
+    rare = {"id": 99, "name": "rare"}
+    gt["categories"].append(rare)
+    gt["annotations"].append({"id": 10**6, "image_id": 1, "category_id": 99, "bbox": [10, 10, 30, 30],
+                              "area": 900, "iscrowd": 0})  # never detected -> AP 0
+    summary, _ = oe.coco_ap(gt, dets, size_bins=False, n_boot=400)
+    boot = np.array(summary["bootstrap"]["AP50"])
+    assert abs(np.median(boot) - summary["AP50"]) < 0.01

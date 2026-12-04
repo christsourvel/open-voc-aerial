@@ -136,7 +136,7 @@ class ZipImageLoader:
 # undetectable. 1000 leaves every object reachable. pycocotools' maxDets caps per image *and per
 # class*, so it does not enforce this by itself.
 MAX_DETS = 1000
-EVAL_VERSION = 2  # bump when evaluate()'s output changes, so cached results are recomputed
+EVAL_VERSION = 3  # bump when evaluate()'s output changes, so cached results are recomputed
 
 
 def cap_per_image(dets, k=MAX_DETS):
@@ -152,13 +152,20 @@ def cap_per_image(dets, k=MAX_DETS):
     return out
 
 
+def select_images(images, max_images=None, stride=None):
+    """Every `stride`-th image, then the first `max_images` of those. Images are ordered by source
+    (DIOR, DOTA, FAIR, PP, xView), so a stride gives a subset spread over all sources."""
+    images = images[::stride] if stride else images
+    return images[:max_images] if max_images else images
+
+
 def _to_list(x):
     return x.tolist() if hasattr(x, "tolist") else list(x)
 
 
 def dump_predictions(coco_data, run_model_fn, image_loader, out_path, cat_id_to_prompt,
                      vocabulary="oracle", chunk_size=None, max_images=None, meta=None,
-                     max_dets=MAX_DETS):
+                     max_dets=MAX_DETS, stride=None):
     """Run `run_model_fn` over the benchmark and append one JSON line per image to
     `out_path`. Re-running resumes after the last finished image.
 
@@ -166,6 +173,7 @@ def dump_predictions(coco_data, run_model_fn, image_loader, out_path, cat_id_to_
     forward pass per chunk. Needed for text encoders with a 256-token limit
     (Grounding DINO / LLMDet) when prompting many classes.
     max_dets: keep only the top-scoring detections of each image (across classes).
+    stride: run every stride-th image only (see select_images).
     """
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -188,7 +196,7 @@ def dump_predictions(coco_data, run_model_fn, image_loader, out_path, cat_id_to_
         "chunk_size": chunk_size, "max_dets": max_dets, **(meta or {}),
     }, indent=2))
 
-    images = coco_data["images"][:max_images] if max_images else coco_data["images"]
+    images = select_images(coco_data["images"], max_images, stride)
     try:
         from tqdm import tqdm
         images_iter = tqdm(images, desc=out_path.stem, initial=0)
@@ -377,15 +385,17 @@ def _boot_tables(E):
     return tables
 
 
-def _ap_weighted(tables, w, rec_thrs, t50):
-    """COCO AP and AP50 with images weighted by w (bootstrap counts). w = all ones
-    reproduces COCOeval.accumulate exactly."""
+def _ap_weighted_per_class(tables, w, rec_thrs, t50):
+    """Per-class COCO AP and AP50 (arrays, NaN where the class has no ground truth) with images
+    weighted by w (bootstrap counts). w = all ones reproduces COCOeval.accumulate exactly."""
     ap, ap50 = [], []
     R = len(rec_thrs)
     for tp, fp, img, npos in tables:
         n_gt = float(npos @ w)
         if n_gt == 0:
-            continue  # class absent from this resample: excluded, as COCO does
+            ap.append(np.nan)
+            ap50.append(np.nan)
+            continue
         wd = w[img]
         keep = wd > 0
         prec = np.zeros((tp.shape[0], R))
@@ -401,22 +411,35 @@ def _ap_weighted(tables, w, rec_thrs, t50):
                 prec[t, ok] = pr[t, idx[ok]]
         ap.append(prec.mean())
         ap50.append(prec[t50].mean())
-    return (float(np.mean(ap)) if ap else float("nan"), float(np.mean(ap50)) if ap50 else float("nan"))
+    return np.array(ap), np.array(ap50)
+
+
+def _ap_weighted(tables, w, rec_thrs, t50):
+    """Mean AP and AP50 over the classes present under weights w (COCO's definition)."""
+    ap, ap50 = _ap_weighted_per_class(tables, w, rec_thrs, t50)
+    mean = lambda x: float(np.nanmean(x)) if np.isfinite(x).any() else float("nan")
+    return mean(ap), mean(ap50)
 
 
 def bootstrap_ap(E, n_boot=1000, seed=0):
     """Resample images with replacement and recompute AP / AP50 from a finished COCOeval.
-    The same seed and image list give the same resamples for every model, so two runs'
-    samples can be compared pairwise (paired_difference)."""
+    The class set is held fixed: a class that no resampled image contains keeps its full-data AP.
+    (Dropping it, as plain COCO averaging would, biases the mean: LAE-80C has five classes in five
+    or fewer images, so about half a class is missing from each resample.) The same seed and image
+    list give the same resamples for every model, so two runs' samples can be compared pairwise
+    (paired_difference)."""
     tables = _boot_tables(E)
     p = E.params
     t50 = list(np.round(p.iouThrs, 2)).index(0.5)
     I = len(p.imgIds)
+    full_ap, full_ap50 = _ap_weighted_per_class(tables, np.ones(I), p.recThrs, t50)
     rng = np.random.default_rng(seed)
     aps, ap50s = np.empty(n_boot), np.empty(n_boot)
     for b in range(n_boot):
         w = np.bincount(rng.integers(0, I, I), minlength=I).astype(np.float64)
-        aps[b], ap50s[b] = _ap_weighted(tables, w, p.recThrs, t50)
+        ap, ap50 = _ap_weighted_per_class(tables, w, p.recThrs, t50)
+        aps[b] = np.where(np.isnan(ap), full_ap, ap).mean() if len(ap) else np.nan
+        ap50s[b] = np.where(np.isnan(ap50), full_ap50, ap50).mean() if len(ap50) else np.nan
     return {"AP": aps, "AP50": ap50s}
 
 
