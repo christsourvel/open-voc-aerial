@@ -23,6 +23,8 @@ Requires Python 3.15 with `torch`, `transformers>=4.55`, `ultralytics`, `pycocot
 
    Interrupted runs resume where they stopped. SAM 3 needs a Hugging Face login with access to `facebook/sam3`.
 
+   On Kaggle (2× T4), import `kaggle_driver.ipynb`: it clones this branch and runs one model list per GPU, then saves `preds/` as the notebook's output. To resume, attach that output to the next session.
+
 2. **Score them.** The notebook's last cell (or `python ovd_eval.py --gt LAE-80C-benchmark.json --pred name=preds/x.jsonl --out eval_coco --sanity`) reports:
    - COCO AP, AP50 and AP75 with bootstrap 95% confidence intervals, and AP by object size;
    - class-agnostic, superclass and per-source AP;
