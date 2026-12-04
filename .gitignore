@@ -1,2 +1,10 @@
 *.pt
 .DS_Store
+.venv/
+preds*/
+eval_coco*/
+eval_results/
+*.ts
+__pycache__/
+weights/
+.pytest_cache/
