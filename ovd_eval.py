@@ -179,10 +179,21 @@ def dump_predictions(coco_data, run_model_fn, image_loader, out_path, cat_id_to_
     out_path.parent.mkdir(parents=True, exist_ok=True)
     done = set()
     if out_path.exists():
-        with open(out_path) as f:
-            for line in f:
-                if line.strip():
-                    done.add(json.loads(line)["image_id"])
+        # A run killed mid-write (session timeout, lost connection) can leave a partial last
+        # line: keep the complete lines and drop the rest, so the image is simply redone.
+        n_good = 0
+        with open(out_path, "rb") as f:
+            for raw in f:
+                try:
+                    rec = json.loads(raw)
+                except ValueError:
+                    break
+                done.add(rec["image_id"])
+                n_good += len(raw)
+        if n_good < out_path.stat().st_size:
+            print(f"{out_path.name}: dropping an incomplete last line ({out_path.stat().st_size - n_good} bytes)")
+            with open(out_path, "r+b") as f:
+                f.truncate(n_good)
 
     anns_by_image = defaultdict(list)
     for a in coco_data["annotations"]:
